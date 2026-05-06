@@ -230,11 +230,13 @@ class DFPlayer:
             return (cmd, param)
         return None
 
-    def _read_response(self, timeout_ms=200):
+    def _read_response(self, timeout_ms=1000):
         """
         Read and parse response(s) from DFPlayer.
 
         Returns the last non-ACK response, or ACK if that's all we got.
+        Exits early once a non-ACK frame has been received so fast queries
+        stay fast; the long timeout is only consumed when a reply is slow.
         """
         time.sleep_ms(50)
 
@@ -264,10 +266,18 @@ class DFPlayer:
                             result = parsed
                     offset += 10
 
+                if result and result[0] != 0x41:
+                    return result
+
         return result
 
     def _query(self, cmd, param_high=0, param_low=0):
         """Send a query command and return the response value."""
+        # Drain: let any straggling frame from a prior exchange land in the
+        # buffer so _send_command's flush can clear it. Without this, a late
+        # response to query N can be misread as the response to query N+1.
+        time.sleep_ms(50)
+
         self._send_command(cmd, param_high, param_low, feedback=1)
         response = self._read_response()
         if response and response[0] != 0x41:  # Not just an ACK

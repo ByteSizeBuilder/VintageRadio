@@ -185,9 +185,13 @@ class RadioController:
 
     def _query_sd_card_info(self):
         """
-        Query SD card for folder and track counts, update state accordingly.
+        Query SD card for folder and per-folder track counts.
+
+        Pre-populates track counts for every folder while audio is silent.
+        Queries during playback can exceed the UART response window and
+        silently fall back to MAX_TRACKS, causing shuffle to pick invalid
+        tracks. Doing it once at boot avoids that entirely.
         """
-        # Query actual folder count from SD card
         if config.DEBUG:
             print("Querying SD card...")
         folder_count = self._dfplayer.query_folder_count()
@@ -195,15 +199,19 @@ class RadioController:
             self._state.set_max_folders(folder_count)
             if config.DEBUG:
                 print("Found %d folders" % folder_count)
-        elif config.DEBUG:
-            print("Could not query folders, using default max")
-
-        # Query tracks in starting folder and update state
-        track_count = self._dfplayer.query_track_count(self._state.current_folder)
-        if track_count:
-            self._state.set_folder_track_count(self._state.current_folder, track_count)
+        else:
+            folder_count = config.Playback.MAX_FOLDERS
             if config.DEBUG:
-                print("Folder %d has %d tracks" % (self._state.current_folder, track_count))
+                print("Could not query folders, scanning up to %d" % folder_count)
+
+        for folder in range(1, folder_count + 1):
+            track_count = self._dfplayer.query_track_count(folder)
+            if track_count:
+                self._state.set_folder_track_count(folder, track_count)
+                if config.DEBUG:
+                    print("Folder %d has %d tracks" % (folder, track_count))
+            elif config.DEBUG:
+                print("Folder %d query failed, will use fallback" % folder)
 
     def _initialize_shuffle_for_current_folder(self):
         """
@@ -285,26 +293,22 @@ class RadioController:
                     self._state.current_folder, self._state.current_track, mode))
 
         elif press_type == 'long':
-            # Long press -> next album
+            # Long press -> next album. Track counts are pre-populated at boot,
+            # so no runtime query is needed here (and querying under audio load
+            # is unreliable — the response can arrive past our timeout).
             self._state.next_album()
-            # Query track count for new folder and update state
             folder = self._state.current_folder
-            track_count = self._dfplayer.query_track_count(folder)
-            if track_count:
-                self._state.set_folder_track_count(folder, track_count)
 
-            # Initialize shuffle for new folder
             self._initialize_shuffle_for_current_folder()
 
-            # Play with tuning effect if configured for album changes
             if self._tuning_audio and config.TuningEffect.PLAY_ON_ALBUM_CHANGE:
                 self._play_tuning_effect()
             else:
                 self.play_current_track()
 
             if config.DEBUG:
-                print("[LONG] Playing folder %d (%d tracks), track %d" % (
-                    folder, track_count or 255, self._state.current_track))
+                print("[LONG] Playing folder %d, track %d" % (
+                    folder, self._state.current_track))
 
         elif press_type == 'double':
             # Double tap -> previous track
